@@ -43,8 +43,42 @@ class GamepadBridge(private val context: Context, private val onConnectionChange
     private val axisTriggers = FloatArray(2)
 
     private var deviceId = -1
+    private var realName = "Android Gamepad"
+    private var realVendor = 0
+    private var realProduct = 0
     private var deviceName = "Android Gamepad"
     private var timestamp = 0.0
+
+    // Appuis virtuels (ex. touche Retour → bouton Start) : bouton → fin de l'appui (uptime ms).
+    private val virtualUntil = LongArray(17)
+
+    /** Style des libellés : "auto", "xbox", "ps", "nintendo". Le jeu le déduit du nom de la manette. */
+    var style: String = "auto"
+        @Synchronized set(v) { field = v; deviceName = buildName() }
+
+    /** Interface « console » (libellés manette) plutôt qu'interface tactile. */
+    @Volatile var padUiEnabled: Boolean = true
+
+    private fun buildName(): String {
+        val neutral = realName
+            .replace(Regex("(?i)054c|playstation|dualshock|dualsense|wireless controller|057e|nintendo|pro controller|joy-con|switch"), "")
+            .replace(';', ' ').replace(',', ' ').trim().ifEmpty { "Gamepad" }
+        return when (style) {
+            "xbox" -> "$neutral (STANDARD GAMEPAD Vendor: 045e Product: 028e)"
+            "ps" -> "DualSense $neutral (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)"
+            "nintendo" -> "Nintendo $neutral (STANDARD GAMEPAD Vendor: 057e Product: 2009)"
+            else -> realName.replace(';', ' ').replace(',', ' ') +
+                " (STANDARD GAMEPAD Vendor: %04x Product: %04x)".format(realVendor, realProduct)
+        }
+    }
+
+    /** Simule un appui bref sur un bouton du mapping standard (lu par le jeu à la frame suivante). */
+    @Synchronized
+    fun pulse(button: Int, durationMs: Long = 130) {
+        if (button !in buttons.indices || deviceId == -1) return
+        virtualUntil[button] = SystemClock.uptimeMillis() + durationMs
+        timestamp = SystemClock.uptimeMillis().toDouble()
+    }
 
     fun start() {
         inputManager.registerInputDeviceListener(this, mainHandler)
@@ -88,9 +122,11 @@ class GamepadBridge(private val context: Context, private val onConnectionChange
 
     private fun useDevice(d: InputDevice) {
         deviceId = d.id
-        // Le site choisit les icônes (Xbox / PlayStation / Nintendo) d'après ce nom.
-        deviceName = d.name.replace(';', ' ').replace(',', ' ') +
-            " (STANDARD GAMEPAD Vendor: %04x Product: %04x)".format(d.vendorId, d.productId)
+        realName = d.name
+        realVendor = d.vendorId
+        realProduct = d.productId
+        // Le site choisit les libellés (Xbox / PlayStation / Nintendo) d'après ce nom.
+        deviceName = buildName()
         resetState()
     }
 
@@ -229,11 +265,12 @@ class GamepadBridge(private val context: Context, private val onConnectionChange
     @Synchronized
     fun state(): String {
         if (deviceId == -1) return "0"
+        val now = SystemClock.uptimeMillis()
         val sb = StringBuilder(160)
         sb.append("1;").append(deviceName).append(';').append(timestamp.toLong()).append(';')
         for (i in buttons.indices) {
             if (i > 0) sb.append(',')
-            sb.append(round3(buttons[i]))
+            sb.append(if (virtualUntil[i] > now) "1" else round3(buttons[i]))
         }
         sb.append(';')
         for (i in axes.indices) {
@@ -242,6 +279,9 @@ class GamepadBridge(private val context: Context, private val onConnectionChange
         }
         return sb.toString()
     }
+
+    @JavascriptInterface
+    fun padUi(): Boolean = padUiEnabled
 
     private fun round3(v: Float): String {
         val r = (v * 1000f).roundToInt()

@@ -2,8 +2,10 @@ package com.louis.pokedive
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -45,6 +47,7 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var pad: GamepadBridge
     private lateinit var bridgeJs: String
+    private lateinit var prefs: SharedPreferences
     private var lastBackAt = 0L
     private var fullscreenView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
@@ -57,9 +60,12 @@ class MainActivity : Activity() {
 
         bridgeJs = assets.open("gamepad-bridge.js").bufferedReader().use { it.readText() }
 
+        prefs = getSharedPreferences("pokedive", MODE_PRIVATE)
         pad = GamepadBridge(this) { connected ->
             if (::webView.isInitialized) webView.evaluateJavascript("window.__pdPad&&window.__pdPad.event($connected)", null)
         }
+        pad.style = prefs.getString("style", "auto") ?: "auto"
+        pad.padUiEnabled = prefs.getBoolean("padUi", true)
 
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0d1316"))
@@ -203,13 +209,53 @@ class MainActivity : Activity() {
         }
         val now = SystemClock.uptimeMillis()
         if (now - lastBackAt < 1800) {
-            finish(); return
+            lastBackAt = 0
+            showOptions(); return
         }
         lastBackAt = now
-        // Ferme les menus du jeu comme la touche Échap.
-        webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE))
-        webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
-        Toast.makeText(this, "Appuie encore sur Retour pour quitter", Toast.LENGTH_SHORT).show()
+        if (pad.isConnected) {
+            // Bouton Start virtuel : ouvre/ferme le menu du jeu sans quitter le mode manette.
+            pad.pulse(9)
+        } else {
+            webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE))
+            webView.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE))
+        }
+    }
+
+    // ---------- Options (double appui sur Retour) ----------
+
+    private val styleKeys = arrayOf("auto", "xbox", "ps", "nintendo")
+    private val styleNames = arrayOf("Auto (nom de la manette)", "Xbox (A B X Y)", "PlayStation (✕ ○ □ △)", "Nintendo (B A Y X)")
+
+    private fun showOptions() {
+        val styleLabel = styleNames[styleKeys.indexOf(pad.style).coerceAtLeast(0)]
+        val uiLabel = if (pad.padUiEnabled) "Interface : manette" else "Interface : tactile"
+        val items = arrayOf("Reprendre", "Style des boutons : $styleLabel", "$uiLabel (recharge le jeu)", "Quitter PokéDive")
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("PokéDive")
+            .setItems(items) { d, which ->
+                when (which) {
+                    1 -> { d.dismiss(); chooseStyle() }
+                    2 -> {
+                        pad.padUiEnabled = !pad.padUiEnabled
+                        prefs.edit().putBoolean("padUi", pad.padUiEnabled).apply()
+                        webView.reload()
+                    }
+                    3 -> finish()
+                }
+            }
+            .show()
+    }
+
+    private fun chooseStyle() {
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Style des boutons")
+            .setSingleChoiceItems(styleNames, styleKeys.indexOf(pad.style).coerceAtLeast(0)) { d, which ->
+                pad.style = styleKeys[which]
+                prefs.edit().putString("style", pad.style).apply()
+                d.dismiss()
+            }
+            .show()
     }
 
     // ---------- Divers ----------

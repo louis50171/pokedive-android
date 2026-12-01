@@ -59,6 +59,34 @@
 
   window.__pdPad = { event: fire };
 
+  // ---- Mode « console » : le jeu se croit sur PC, donc interface manette avec les libellés des boutons ----
+  var padUi = true;
+  try { padUi = B.padUi(); } catch (e) {}
+  if (padUi) {
+    // Pas d'écran tactile annoncé → le jeu garde l'interface manette / PC au lieu de l'interface téléphone.
+    try { Object.defineProperty(Navigator.prototype, "maxTouchPoints", { configurable: true, get: function () { return 0; } }); } catch (e) {}
+    var mm = window.matchMedia && window.matchMedia.bind(window);
+    if (mm) {
+      window.matchMedia = function (q) {
+        q = String(q)
+          .replace(/\((any-)?pointer:\s*coarse\)|\((any-)?hover:\s*none\)/gi, "(max-width: 0px)")
+          .replace(/\((any-)?pointer:\s*fine\)|\((any-)?hover:\s*hover\)/gi, "(min-width: 0px)");
+        return mm(q);
+      };
+    }
+    // Un appui sur l'écran est présenté au jeu comme un clic de souris (sinon il rebascule en interface tactile).
+    var asMouse = function (e) {
+      if (e.pointerType !== "touch") return;
+      try {
+        Object.defineProperty(e, "pointerType", { value: "mouse" });
+        Object.defineProperty(e, "sourceCapabilities", { value: { firesTouchEvents: false } });
+      } catch (err) {}
+    };
+    ["pointerdown", "pointermove", "pointerup", "pointercancel", "pointerover", "pointerenter"].forEach(function (t) {
+      window.addEventListener(t, asMouse, { capture: true, passive: true });
+    });
+  }
+
   // Annonce la manette déjà branchée (manette intégrée : toujours là).
   var announce = function () { if (read()) fire(true); };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", announce, { once: true });
